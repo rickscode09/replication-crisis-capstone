@@ -1,0 +1,13 @@
+numpy==2.2.6; python_version < "3.11"
+numpy==2.3.5; python_version >= "3.11"
+pandas==2.3.3
+scipy==1.15.3; python_version < "3.11"
+scipy==1.16.3; python_version >= "3.11"
+statsmodels==0.14.6
+scikit-learn==1.7.2
+matplotlib==3.10.8
+openpyxl==3.1.5
+nbformat==5.10.4
+nbconvert==7.16.6
+ipykernel==6.31.0
+pytest==8.4.2
