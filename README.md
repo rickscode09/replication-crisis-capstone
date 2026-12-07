@@ -28,8 +28,6 @@ python -m pytest
 jupyter nbconvert --to notebook --execute --inplace notebooks/01_main.ipynb
 ```
 
-**Google Colab:** open the notebook, paste this repository's address into `REPOSITORY_URL` in the first code cell, and run all cells. If Colab asks to restart after installing packages, accept and run again.
-
 ## Where to find things
 
 | Folder or file | Content |
