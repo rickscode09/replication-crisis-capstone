@@ -2,8 +2,17 @@
 
 The first group checks the Bayesian model, the second the performance and cost
 measures, the third the diagnostic strategies, then the look-ahead checks (on
-simulated and on the real data) and the real-time theme clustering.
+simulated and on the real data) and the real-time theme clustering. The last group
+checks the reporting code (section 12): the terminal summary, the dashboard, the
+--no-open option and the message shown when a package is missing.
 """
+import csv
+import os
+import subprocess
+import sys
+import webbrowser
+from html.parser import HTMLParser
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -288,3 +297,141 @@ def test_real_time_themes_do_not_use_future_returns():
     for (strategy, year), exposure in original["exposures"].items():
         if year <= 2000:
             pd.testing.assert_series_equal(exposure, changed["exposures"][(strategy, year)])
+
+
+# ---- Reporting: terminal summary and dashboard (section 12) ------------------------
+# These tests read the result tables saved in results/tables/ and never run the
+# analysis again, so they are quick.
+
+def raw_cell(table, row, column):
+    """One cell of a saved table, exactly as written in its CSV file."""
+    with open(rp.TABLE_DIR / f"{table}.csv", encoding="utf-8", newline="") as file:
+        rows = list(csv.reader(file))
+    return rows[[r[0] for r in rows].index(row)][rows[0].index(column)]
+
+
+def key_numbers():
+    """Numbers that the terminal and the dashboard must both show."""
+    return [
+        raw_cell("tab03_replication_vs_paper", "Bayesian US", "Our data to 2020"),
+        raw_cell("tab03_replication_vs_paper", "Bayesian US", "Paper"),
+        raw_cell("tab04_model_parameters", "tau theme (% a month)", "Our data to 2020"),
+        raw_cell("tab04_model_parameters", "tau own (% a month)", "Our data to 2020"),
+        raw_cell("tab06_out_of_sample_regressions", "Alpha in the original sample",
+                 "average alpha afterwards"),
+        raw_cell("tab09_extension_groups", "Discovered by the model", "alpha_after"),
+        raw_cell("tab09_extension_groups", "Not discovered", "alpha_after"),
+        f"{float(raw_cell('tab12_regions', 'Spain', 'bayesian_%')):.0f}%",
+        raw_cell("tab15_strategy_performance", "Bayesian optimal", "sharpe"),
+        raw_cell("tab16_sharpe_differences", "Ridge (ML) minus Equal weight", "holm_pvalue"),
+    ]
+
+
+class TagCollector(HTMLParser):
+    """Records every tag and attribute of an HTML page, and which tags are left open."""
+
+    def __init__(self):
+        super().__init__()
+        self.tags, self.open = [], []
+
+    def handle_starttag(self, tag, attributes):
+        self.tags.append((tag, dict(attributes)))
+        if tag not in ("meta", "img", "br", "wbr", "link"):   # tags with no end tag
+            self.open.append(tag)
+
+    def handle_endtag(self, tag):
+        assert self.open and self.open[-1] == tag, f"</{tag}> does not close the last open tag"
+        self.open.pop()
+
+
+def test_dashboard_is_self_contained_and_shows_headline_numbers(tmp_path):
+    """One offline HTML file: no outside scripts, styles or images; all key numbers."""
+    path = rp.write_dashboard(tmp_path / "dashboard.html")
+    page = path.read_text(encoding="utf-8")
+    assert page.startswith("<!DOCTYPE html>")
+
+    collector = TagCollector()
+    collector.feed(page)
+    collector.close()
+    assert collector.open == []                          # every tag was closed
+    tags = [tag for tag, _ in collector.tags]
+    assert "script" not in tags and "link" not in tags   # no code or style files
+    # Nothing is loaded from the internet: every src/href is inside the file itself.
+    for tag, attributes in collector.tags:
+        for name in ("src", "href"):
+            address = attributes.get(name, "")
+            assert not address.startswith(("http:", "https:", "//")), (tag, address)
+    assert "url(" not in page and "@import" not in page   # nothing loaded by the CSS
+    # All nine figures are embedded as base64 PNG images.
+    images = [attributes["src"] for tag, attributes in collector.tags if tag == "img"]
+    assert len(images) == 9
+    assert all(src.startswith("data:image/png;base64,") for src in images)
+    for number in key_numbers():
+        assert number in page, number
+
+
+def test_terminal_summary_shows_key_numbers_and_fits_the_terminal():
+    """The printed summary contains the key numbers and no line is too wide."""
+    text = rp.terminal_summary()
+    for number in key_numbers():
+        assert number in text, number
+    for title in ["Strategy performance", "Sharpe ratio minus equal weight", "Holm p",
+                  "holding cost"]:
+        assert title in text
+    assert max(len(line) for line in text.splitlines()) <= rp.TERMINAL_WIDTH
+
+
+def test_no_open_never_calls_the_browser(monkeypatch, tmp_path):
+    """With --no-open the browser is never called; without it, it is called once."""
+    calls = []
+    monkeypatch.setattr(webbrowser, "open", lambda address, *a, **k: calls.append(address) or True)
+    # Pretend we are not inside a test, so only the option decides.
+    monkeypatch.setattr(rp, "browser_allowed", lambda: True)
+
+    options = rp.parse_arguments(["--no-open"])
+    rp.show_results(open_browser=not options.no_open, dashboard_path=tmp_path / "d.html")
+    assert calls == []
+    # Check the fake browser really is the one that would be used.
+    options = rp.parse_arguments([])
+    rp.show_results(open_browser=not options.no_open, dashboard_path=tmp_path / "d.html")
+    assert len(calls) == 1 and calls[0].startswith("file://")
+
+
+def test_browser_is_not_allowed_in_tests_colab_or_with_the_variable(monkeypatch):
+    """Tests, Colab and REPLICATION_NO_OPEN=1 each prevent opening a browser."""
+    assert not rp.browser_allowed()                     # we are inside pytest now
+    # Hide pytest for a moment to check each of the other reasons on its own.
+    monkeypatch.delitem(sys.modules, "pytest")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv(rp.NO_OPEN_VARIABLE, raising=False)
+    assert rp.browser_allowed()
+    monkeypatch.setenv(rp.NO_OPEN_VARIABLE, "1")
+    assert not rp.browser_allowed()
+    monkeypatch.delenv(rp.NO_OPEN_VARIABLE)
+    monkeypatch.setitem(sys.modules, "google.colab", object())
+    assert not rp.browser_allowed()
+
+
+def test_missing_package_gives_one_friendly_line():
+    """If a package is not installed, one clear line is printed instead of a traceback."""
+    # Setting sys.modules["sklearn"] to None makes "import sklearn" fail as if it
+    # were not installed; then run replication.py as the Run button does.
+    script = ("import sys, runpy; sys.modules['sklearn'] = None; "
+              f"runpy.run_path({str(rp.PROJECT_DIR / 'replication.py')!r}, run_name='__main__')")
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert result.returncode == 1
+    assert result.stderr.strip() == ("Missing package scikit-learn "
+                                     "— run: pip install -r requirements.txt")
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_missing_notebook_package_gives_one_friendly_line(monkeypatch):
+    """The same for the packages that are needed only to run the notebook."""
+    import importlib.util
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a: None if name == "nbconvert" else real_find_spec(name, *a))
+    with pytest.raises(SystemExit) as stop:
+        rp.check_notebook_packages()
+    assert str(stop.value) == "Missing package nbconvert — run: pip install -r requirements.txt"

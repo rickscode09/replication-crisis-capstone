@@ -3,12 +3,14 @@
 Replication and extension of Jensen, Kelly and Pedersen (2023), "Is There a
 Replication Crisis in Finance?", Journal of Finance 78(5).
 
-Reproduce every number, table and figure with one command:
+Reproduce every number, table and figure with one command (or the Run button
+in VS Code):
 
-    python replication.py
+    python replication.py              add --no-open to skip opening the browser
 
-It checks the data, runs notebooks/01_main.ipynb from top to bottom (about a minute)
-and collects the key results in results/RESULTS_SUMMARY.md. The notebook imports
+It checks the data, runs notebooks/01_main.ipynb from top to bottom (about a minute),
+collects the key results in results/RESULTS_SUMMARY.md, prints a short summary in
+the terminal and opens results/dashboard.html in the browser. The notebook imports
 this file with `import replication as rp`.
 
 Contents (search for the numbered headings)
@@ -24,6 +26,8 @@ Contents (search for the numbered headings)
  9. Figures and tables       one consistent style, saved in results/
 10. Results summary          writes results/RESULTS_SUMMARY.md
 11. Running everything       what `python replication.py` does
+12. Terminal summary and     shows the key results in the terminal and in a
+    dashboard                one-page web dashboard (results/dashboard.html)
 
 Convention used everywhere: returns are in PERCENT PER MONTH, one row per month
 and one column per factor.
@@ -40,25 +44,40 @@ The notebook tells the story; this file does the work. A typical path through it
                                            using only the past; we record what they earn
     performance_table, save_table, ...     turn results into the numbered tables/figures
 """
+import argparse
+import base64
 import datetime
 import hashlib
+import html
 import json
+import os
+import sys
 import time
 import urllib.request
+import webbrowser
 from pathlib import Path
 
-import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
-import statsmodels.api as sm
-from scipy.cluster.hierarchy import fcluster, linkage
-from scipy.optimize import minimize
-from scipy.spatial.distance import squareform
-from scipy.stats import norm
-from sklearn.linear_model import Ridge
-from sklearn.metrics import adjusted_rand_score
-from sklearn.model_selection import TimeSeriesSplit
-from statsmodels.stats.multitest import multipletests
+# The packages below are not part of Python itself; requirements.txt lists them.
+# If one is missing, print one clear line instead of a long error message.
+try:
+    import matplotlib.pyplot as plt
+    import numpy as np
+    import pandas as pd
+    import statsmodels.api as sm
+    from scipy.cluster.hierarchy import fcluster, linkage
+    from scipy.optimize import minimize
+    from scipy.spatial.distance import squareform
+    from scipy.stats import norm
+    from sklearn.linear_model import Ridge
+    from sklearn.metrics import adjusted_rand_score
+    from sklearn.model_selection import TimeSeriesSplit
+    from statsmodels.stats.multitest import multipletests
+except ModuleNotFoundError as missing:
+    # A few packages are imported under a different name than they are installed.
+    INSTALL_NAMES = {"sklearn": "scikit-learn"}
+    package = (missing.name or "?").split(".")[0]
+    raise SystemExit(f"Missing package {INSTALL_NAMES.get(package, package)} "
+                     f"— run: pip install -r requirements.txt") from None
 
 
 # ======================================================================================
@@ -1797,8 +1816,41 @@ def write_results_summary():
 # Reproduce every number, table and figure with one command:  python replication.py
 # nbformat and nbconvert are imported only here, because only this step needs them.
 
-def run_notebook():
-    """Execute the notebook and save it with its fresh output."""
+# Packages needed to run the notebook, but not to import this file.
+NOTEBOOK_PACKAGES = ["nbformat", "nbconvert", "ipykernel"]
+
+
+def check_notebook_packages():
+    """Stop with one clear line if a package needed to run the notebook is missing."""
+    import importlib.util
+    for package in NOTEBOOK_PACKAGES:
+        # find_spec looks for a package without importing it; None means not installed.
+        if importlib.util.find_spec(package) is None:
+            raise SystemExit(f"Missing package {package} — run: pip install -r requirements.txt")
+
+
+def show_progress(start):
+    """Return a function that prints the title of each notebook section as it starts.
+
+    The notebook's sections are its "## " headings ("## 3. The Bayesian model", ...).
+    nbconvert calls the returned function just before each cell, so the terminal
+    shows which part of the analysis is running and how many seconds have passed.
+    It only prints: it does not change what the notebook computes.
+    """
+    def on_cell_start(cell, cell_index, **other):
+        if cell.cell_type != "markdown":
+            return
+        for line in cell.source.splitlines():
+            if line.startswith("## "):
+                print(f"  [{time.time() - start:3.0f}s] {line[3:].strip()} ...", flush=True)
+    return on_cell_start
+
+
+def run_notebook(progress=None):
+    """Execute the notebook and save it with its fresh output.
+
+    progress, if given, is called before each cell (see show_progress).
+    """
     import nbformat
     from nbconvert.preprocessors import ExecutePreprocessor
 
@@ -1808,23 +1860,406 @@ def run_notebook():
     # with the notebook's own folder as the working directory. Stop if a cell
     # fails or the whole run takes more than 30 minutes.
     executor = ExecutePreprocessor(timeout=1800, kernel_name="python3")
+    if progress is not None:
+        executor.on_cell_start = progress
     executor.preprocess(notebook, {"metadata": {"path": str(path.parent)}})
     # Save the notebook with the new outputs (tables, figures) inside it.
     nbformat.write(notebook, path)
 
 
-def main():
-    """Check the data, run the notebook and write the results summary."""
+def parse_arguments(argv=None):
+    """Read the command-line options. There is one: --no-open."""
+    parser = argparse.ArgumentParser(
+        description="Reproduce every number, table and figure of the project.")
+    parser.add_argument("--no-open", action="store_true",
+                        help="do not open results/dashboard.html in the browser")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    """Check the data, run the notebook, write the summary, then show the results."""
+    options = parse_arguments(argv)
+    check_notebook_packages()
     start = time.time()
+    print("Reproducing every result of the project (about a minute).", flush=True)
+    print("Checking the data files ...", flush=True)
     download_missing_files()
     verify_files()
-    print("Running the notebook ...")
-    run_notebook()
+    print("Running the notebook, section by section:", flush=True)
+    run_notebook(progress=show_progress(start))
+    print("Writing results/RESULTS_SUMMARY.md ...", flush=True)
     write_results_summary()
-    print(f"Done in {time.time() - start:.0f} seconds. See results/")
+    show_results(open_browser=not options.no_open)
+    print(f"Done in {time.time() - start:.0f} seconds. Everything is in {RESULTS_DIR}")
 
 
-# This block runs only when the file is started as "python replication.py", not
-# when the notebook or the tests import it.
+# ======================================================================================
+# 12. TERMINAL SUMMARY AND DASHBOARD
+# ======================================================================================
+# Show the key results when the run is finished: a short summary printed in the
+# terminal, and a one-page dashboard (results/dashboard.html) opened in the browser.
+#
+# Nothing here computes a result. Every number is read, as text, from the files that
+# the notebook and section 10 have just written to results/, so the terminal and the
+# dashboard show exactly what those files contain. The dashboard is a single file
+# with the figures inside it, so it works offline and opens with a double-click.
+
+DASHBOARD_PATH = RESULTS_DIR / "dashboard.html"
+TERMINAL_WIDTH = 80                 # characters per line in a normal terminal
+
+# Setting the environment variable REPLICATION_NO_OPEN=1 has the same effect as
+# --no-open (useful for automatic runs).
+NO_OPEN_VARIABLE = "REPLICATION_NO_OPEN"
+
+# Shorter strategy names, used only in the terminal so the tables fit its width.
+SHORT_NAMES = {
+    "Mean-variance, sample cov, posterior alphas": "MV, sample cov, post. alphas",
+    "Mean-variance, sample cov": "MV, sample cov",
+    "Mean-variance, theme cov": "MV, theme cov",
+}
+
+# Every figure with its caption, in the order of the numbered files.
+FIGURE_CAPTIONS = [
+    ("fig01_factor_count",
+     "Figure 1. Number of US factors with data in each month, 1926 to 2025."),
+    ("fig02_replication_rates",
+     "Figure 2. Replication rate at each step, from raw average returns to the Bayesian "
+     "model: the paper's numbers next to ours, with data to 2020 and to 2025."),
+    ("fig03_shrinkage_by_theme",
+     "Figure 3. Measured (OLS) alpha against the model's posterior alpha, one panel per "
+     "theme: how much the model shrinks each measured alpha."),
+    ("fig04_posterior_by_theme",
+     "Figure 4. Posterior alpha of every factor with its 95% credible interval, grouped "
+     "by theme. Blue: interval above zero (replicated). Orange: not replicated."),
+    ("fig05_in_vs_out_of_sample",
+     "Figure 5. Alpha in the original paper's sample against alpha afterwards. The fitted "
+     "line is flatter than the 'no decay' line: factors keep working, but less."),
+    ("fig06_theme_forecasts",
+     "Figure 6. For each theme, the average alpha the model forecast at the end of 2020 "
+     "next to the average alpha realised in 2021 to 2025."),
+    ("fig07_regions",
+     "Figure 7. Replication rate by region: classical, BY-adjusted, Bayesian on the "
+     "region's own data, and Bayesian learning from other regions."),
+    ("fig08_strategy_growth",
+     "Figure 8. Growth of one dollar in each strategy before trading costs (log scale)."),
+    ("fig09_cost_sensitivity",
+     "Figure 9. Sharpe ratio after a holding cost of x% a year per dollar held in factors."),
+]
+
+# The tables shown in the dashboard: (title, table file, one-line explanation).
+DASHBOARD_TABLES = [
+    ("Replication rates: the paper and our replication", "tab03_replication_vs_paper",
+     "Percent of the originally significant factors that replicate under each method."),
+    ("Model parameters", "tab04_model_parameters",
+     "The Bayesian model's prior (the taus) and its expected share of false discoveries."),
+    ("Strategy performance before costs", "tab15_strategy_performance",
+     "Each strategy invests year by year using only past data; returns in % a year."),
+    ("Sharpe-ratio differences with the Holm correction", "tab16_sharpe_differences",
+     "Block-bootstrap tests; holm_pvalue corrects for testing many differences at once."),
+    ("Sharpe ratio after holding costs", "tab18_holding_costs",
+     "Sharpe ratio when holding a factor costs the given % a year per dollar of exposure."),
+    ("Regions", "tab12_regions",
+     "Replication rates and model parameters of each region, judged on its own data."),
+    ("Spain: does US evidence improve forecasts?", "tab13_spain_forecasts",
+     "Forecasts made with data up to each date, compared with what Spanish factors earned later."),
+    ("Real-time themes against the authors' themes", "tab25_real_time_themes",
+     "The investment test repeated with themes built only from past data."),
+    ("Agreement between the two sets of themes", "tab26_theme_agreement",
+     "Adjusted Rand index: 1 means identical themes, 0 means no more alike than chance."),
+]
+
+
+def read_text_table(name):
+    """Read a saved result table as text, exactly as it is written in the CSV file."""
+    # dtype=str keeps every cell as the text in the file (no rounding or reformatting);
+    # keep_default_na=False keeps empty cells as "" instead of turning them into NaN.
+    table = pd.read_csv(TABLE_DIR / f"{name}.csv", index_col=0, dtype=str,
+                        keep_default_na=False)
+    table.index = table.index.astype(str)
+    return table
+
+
+def as_number(text):
+    """Write a number from a table without trailing zeros: "98.0" becomes "98"."""
+    return f"{float(text):g}"
+
+
+def short_name(text):
+    """Shorten the long strategy names inside a piece of text (terminal only)."""
+    # Longest names first, so "..., posterior alphas" is replaced before its start.
+    for long in sorted(SHORT_NAMES, key=len, reverse=True):
+        text = text.replace(long, SHORT_NAMES[long])
+    return text
+
+
+def headline_cards():
+    """The key numbers: a list of dictionaries with title, value, detail and meaning."""
+    rates = read_text_table("tab03_replication_vs_paper").loc["Bayesian US"]
+    taus = read_text_table("tab04_model_parameters")
+    decay = read_text_table("tab06_out_of_sample_regressions").iloc[0]
+    groups = read_text_table("tab09_extension_groups")
+    regions = read_text_table("tab12_regions")
+    sharpe = read_text_table("tab15_strategy_performance")["sharpe"]
+    tests = read_text_table("tab16_sharpe_differences")
+    found, missed = groups.loc["Discovered by the model"], groups.loc["Not discovered"]
+    spain, us = regions.loc["Spain"], regions.loc["US"]
+    best = tests.loc["Bayesian optimal minus Equal weight"]
+    return [
+        {"title": "Replication rate, US",
+         "value": f"{rates['Our data to 2020']}%",
+         "detail": f"Paper: {rates['Paper']}%. With data to 2025: {rates['Our data to 2025']}%.",
+         "meaning": "Share of the factors that were significant in their original papers "
+                    "whose alpha the Bayesian model still finds above zero."},
+        {"title": "Prior of the model (tau)",
+         "value": f"{taus.loc['tau theme (% a month)', 'Our data to 2020']} / "
+                  f"{taus.loc['tau own (% a month)', 'Our data to 2020']}",
+         "detail": f"Paper: {taus.loc['tau theme (% a month)', 'Paper']} / "
+                   f"{taus.loc['tau own (% a month)', 'Paper']} (% a month, theme / own).",
+         "meaning": "How much true alphas differ between themes, and between factors "
+                    "within a theme. Our estimates match the paper's."},
+        {"title": "Alpha after publication",
+         "value": f"{decay['average forecast']}% to {decay['average alpha afterwards']}%",
+         "detail": "Average alpha a month: in the original samples, then afterwards.",
+         "meaning": "Factors keep working after their original sample ends, but at "
+                    "about half the strength."},
+        {"title": "New data, 2021-2025",
+         "value": f"{found['alpha_after']}% vs {missed['alpha_after']}%",
+         "detail": f"Accepted in 2020: {as_number(found['factors'])} factors, "
+                   f"t = {found['tstat_after']}. Rejected: {as_number(missed['factors'])} "
+                   f"factors, t = {missed['tstat_after']}.",
+         "meaning": "Alpha a month on data the paper never saw, for the factors the model "
+                    "accepted at the end of 2020 and for those it rejected."},
+        {"title": "Spain",
+         "value": f"{float(spain['bayesian_%']):.0f}% vs {float(us['bayesian_%']):.0f}%",
+         "detail": f"Average alpha {spain['average_alpha']}% a month in Spain, "
+                   f"{us['average_alpha']}% in the US.",
+         "meaning": "Share of factors that replicate on Spanish data alone, against the US. "
+                    "Spanish alphas are smaller and noisier, so far fewer pass."},
+        {"title": "Investment test",
+         "value": f"{sharpe['Bayesian optimal']} vs {sharpe['Equal weight']}",
+         "detail": f"Sharpe ratio before costs, Bayesian optimal vs equal weight. "
+                   f"Holm p-value of the difference: {best['holm_pvalue']}.",
+         "meaning": "Weighting factors with the Bayesian model raises the Sharpe ratio, "
+                    "but the gain is not statistically significant after the Holm correction."},
+    ]
+
+
+def text_table(header, rows):
+    """Lay out rows of text as aligned columns: the first on the left, the rest on the right."""
+    everything = [header] + rows
+    widths = [max(len(row[i]) for row in everything) for i in range(len(header))]
+    lines = []
+    for row in everything:
+        cells = [row[0].ljust(widths[0])]
+        cells += [cell.rjust(width) for cell, width in zip(row[1:], widths[1:])]
+        lines.append(" ".join(cells).rstrip())
+    # A line of dashes under the header.
+    lines.insert(1, "-" * max(len(line) for line in lines))
+    return lines
+
+
+def dash_if_empty(text):
+    """Show an empty cell as a dash, as the Markdown tables do."""
+    return text if text != "" else "-"
+
+
+def terminal_summary():
+    """The text printed at the end of the run: headline numbers and three key tables."""
+    rule = "=" * TERMINAL_WIDTH
+    lines = ["", rule, "RESULTS".center(TERMINAL_WIDTH), rule, ""]
+
+    # Headline numbers, one block per card.
+    import textwrap
+    for card in headline_cards():
+        lines.append(f"{card['title']}: {card['value']}")
+        lines += textwrap.wrap(card["detail"], TERMINAL_WIDTH, initial_indent="  ",
+                               subsequent_indent="  ")
+
+    # Strategy performance (table 15).
+    performance = read_text_table("tab15_strategy_performance")
+    columns = [("sharpe", "Sharpe"), ("return_%", "Ret %"), ("volatility_%", "Vol %"),
+               ("max_drawdown_%", "MaxDD %"), ("exposure", "Expos."),
+               ("breakeven_bps", "BE bps"), ("breakeven_holding_cost_%", "BE hold %")]
+    rows = [[short_name(name)] + [dash_if_empty(row[column]) for column, _ in columns]
+            for name, row in performance.iterrows()]
+    lines += ["", "Strategy performance before costs (% a year)", ""]
+    lines += text_table(["Strategy"] + [label for _, label in columns], rows)
+    lines += textwrap.wrap(
+        "MaxDD = maximum drawdown. Expos. = average sum of absolute factor positions. "
+        "BE = break-even cost: per unit of turnover in basis points, or a holding cost "
+        "in % a year. MV = mean-variance.", TERMINAL_WIDTH, break_on_hyphens=False)
+
+    # Sharpe-ratio differences with the Holm correction (table 16), in its two families.
+    tests = read_text_table("tab16_sharpe_differences")
+    for family, title in [("against equal weight", "Sharpe ratio minus equal weight"),
+                          ("diagnostic", "Diagnostic comparisons (A minus B)")]:
+        rows = []
+        for name, row in tests[tests["family"] == family].iterrows():
+            if family == "against equal weight":
+                name = name.replace(" minus Equal weight", "")
+            rows.append([short_name(name).replace(" minus ", " - ")]
+                        + [row[c] for c in ["difference", "low_95", "high_95", "pvalue",
+                                            "holm_pvalue"]])
+        lines += ["", title, ""]
+        lines += text_table(["Comparison", "Diff", "Low 95", "High 95", "p", "Holm p"], rows)
+
+    # Holding costs (table 18), turned on its side: one row per strategy.
+    costs = read_text_table("tab18_holding_costs")
+    header = ["Strategy"] + [f"{as_number(cost)}%" for cost in costs.index]
+    rows = [[short_name(name)] + [costs.loc[cost, name] for cost in costs.index]
+            for name in costs.columns]
+    lines += ["", "Sharpe ratio after a holding cost of x% a year", ""]
+    lines += text_table(header, rows)
+    lines += ["", rule]
+    return "\n".join(lines)
+
+
+def html_table(table):
+    """A result table as an HTML table (every cell escaped, so text shows as text)."""
+    escape = html.escape
+    # <wbr> marks where a long column name may break onto a new line (after "_" or
+    # ", "), so wide tables fit the page; it does not change the text shown.
+    names = [table.index.name or ""] + list(table.columns)
+    header = "".join(
+        "<th>" + escape(str(name)).replace("_", "_<wbr>").replace(", ", ", <wbr>") + "</th>"
+        for name in names)
+    body = []
+    for name, row in table.iterrows():
+        cells = "".join(f"<td>{escape(dash_if_empty(value))}</td>" for value in row)
+        body.append(f"<tr><th>{escape(name)}</th>{cells}</tr>")
+    return (f'<div class="scroll"><table><thead><tr>{header}</tr></thead>'
+            f"<tbody>{''.join(body)}</tbody></table></div>")
+
+
+def embedded_image(path):
+    """A PNG file as text that can sit inside the HTML page (base64 encoding)."""
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+# Inline style sheet of the dashboard: plain colours, readable widths, no web fonts.
+DASHBOARD_CSS = """
+body { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #191919;
+       background: #f6f7f9; margin: 0; line-height: 1.45; }
+main { max-width: 1100px; margin: 0 auto; padding: 32px 24px 64px; }
+h1 { font-size: 28px; margin: 0 0 4px; }
+h2 { font-size: 20px; margin: 40px 0 8px; border-bottom: 1px solid #e3e3e3; padding-bottom: 6px; }
+h3 { font-size: 16px; margin: 28px 0 2px; }
+.muted { color: #666666; font-size: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px;
+         margin-top: 24px; }
+.card { background: white; border: 1px solid #e3e3e3; border-radius: 10px; padding: 16px 18px; }
+.card .title { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #666666; }
+.card .value { font-size: 30px; font-weight: 700; color: #257de0; margin: 4px 0; }
+.card .detail { font-size: 14px; }
+.card .meaning { font-size: 14px; color: #666666; margin-top: 8px; }
+.scroll { overflow-x: auto; background: white; border: 1px solid #e3e3e3; border-radius: 8px;
+          margin-top: 8px; }
+table { border-collapse: collapse; font-size: 13px; width: 100%; }
+th, td { padding: 6px 10px; border-bottom: 1px solid #eeeeee; white-space: nowrap; }
+td { text-align: right; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 600; }
+thead th { background: #f0f2f5; white-space: normal; vertical-align: bottom; min-width: 48px; }
+thead th:not(:first-child) { text-align: right; }
+figure { background: white; border: 1px solid #e3e3e3; border-radius: 8px; margin: 16px 0;
+         padding: 16px; }
+figure img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+figcaption { font-size: 14px; color: #444444; margin-top: 8px; }
+ul.files { font-size: 13px; color: #444444; columns: 2; }
+"""
+
+
+def dashboard_html():
+    """The whole dashboard page as one string of HTML."""
+    escape = html.escape
+    generated = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    manifest = json.loads((RAW_DIR / "MANIFEST.json").read_text(encoding="utf-8"))
+
+    parts = ["<!DOCTYPE html>", '<html lang="en"><head><meta charset="utf-8">',
+             '<meta name="viewport" content="width=device-width, initial-scale=1">',
+             "<title>Is there a replication crisis in finance? Results dashboard</title>",
+             f"<style>{DASHBOARD_CSS}</style></head><body><main>",
+             "<h1>Is there a replication crisis in finance?</h1>",
+             '<p class="muted">Replication and extension of Jensen, Kelly and Pedersen (2023), '
+             "<i>Journal of Finance</i> 78(5). Alphas are in percent per month, for factors "
+             "scaled to 10% yearly volatility.</p>",
+             f'<p class="muted">Generated on {escape(generated)} by '
+             "<code>python replication.py</code>. Every number below is read from "
+             "<code>results/tables/</code>.</p>"]
+
+    # Headline cards.
+    parts.append('<div class="cards">')
+    for card in headline_cards():
+        parts.append(
+            f'<div class="card"><div class="title">{escape(card["title"])}</div>'
+            f'<div class="value">{escape(card["value"])}</div>'
+            f'<div class="detail">{escape(card["detail"])}</div>'
+            f'<div class="meaning">{escape(card["meaning"])}</div></div>')
+    parts.append("</div>")
+
+    # Key tables.
+    parts.append("<h2>Key tables</h2>")
+    for title, name, explanation in DASHBOARD_TABLES:
+        parts.append(f"<h3>{escape(title)}</h3>")
+        parts.append(f'<p class="muted">{escape(explanation)} '
+                     f"(<code>results/tables/{escape(name)}.csv</code>)</p>")
+        parts.append(html_table(read_text_table(name)))
+
+    # Figures, embedded in the page so it needs no other file.
+    parts.append("<h2>Figures</h2>")
+    for name, caption in FIGURE_CAPTIONS:
+        parts.append(f'<figure><img src="{embedded_image(FIGURE_DIR / f"{name}.png")}" '
+                     f'alt="{escape(caption)}"><figcaption>{escape(caption)} '
+                     f"(<code>results/figures/{escape(name)}.png</code>)</figcaption></figure>")
+
+    # Where the numbers come from.
+    parts.append("<h2>Data files</h2>")
+    parts.append('<p class="muted">Raw files in <code>data/raw/</code>, checked against '
+                 "their recorded SHA-256 fingerprints before every run. Factor and market "
+                 "returns: Global Factor Data (jkpfactors.com), CC BY-NC 4.0. Themes and "
+                 "factor details: the authors' repository bkelly-lab/ReplicationCrisis.</p>")
+    parts.append('<ul class="files">')
+    for file_name, record in manifest.items():
+        parts.append(f"<li><code>{escape(file_name)}</code>, downloaded "
+                     f"{escape(record['downloaded'])}</li>")
+    parts.append("</ul></main></body></html>")
+    return "\n".join(parts) + "\n"
+
+
+def write_dashboard(path=DASHBOARD_PATH):
+    """Write the dashboard page and return where it was written."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dashboard_html(), encoding="utf-8")
+    return path
+
+
+def browser_allowed():
+    """False when no one is there to look at a browser: tests, Colab, or the variable."""
+    if os.environ.get(NO_OPEN_VARIABLE, "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+        return False
+    if "google.colab" in sys.modules:
+        return False
+    return True
+
+
+def show_results(open_browser=True, dashboard_path=DASHBOARD_PATH):
+    """Print the terminal summary, write the dashboard and, if allowed, open it."""
+    print(terminal_summary())
+    path = write_dashboard(dashboard_path)
+    print(f"Dashboard: {path}")
+    if open_browser and browser_allowed():
+        # as_uri() turns the path into a file:// address (spaces become %20).
+        try:
+            opened = webbrowser.open(path.resolve().as_uri())
+        except webbrowser.Error:
+            opened = False
+        if not opened:
+            print("Could not open a browser. Double-click the file above to see it.")
+
+
+# This block runs only when the file is started as "python replication.py" (or with
+# the Run button), not when the notebook or the tests import it.
 if __name__ == "__main__":
     main()

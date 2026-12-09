@@ -2,6 +2,14 @@
 
 Replication and extension of Jensen, Kelly and Pedersen (2023), *Journal of Finance*. Capstone project for AI for Finance.
 
+## Run it in 3 steps
+
+1. Install the packages (once): `pip install -r requirements.txt`
+2. Open `replication.py` in VS Code and press the ▶ Run Python File button, or type `python replication.py`.
+3. The key results print in the terminal, and a dashboard with the headline numbers, key tables and all figures opens in your browser (`results/dashboard.html`, a single file that also works offline).
+
+To skip opening the browser, run `python replication.py --no-open` (or set `REPLICATION_NO_OPEN=1`). Full setup instructions are under [Run it](#run-it).
+
 **Question.** Do published equity factors survive replication and new data, and does a Bayesian view of the evidence lead to better investment decisions than t-tests or machine learning?
 
 **Investor's objective.** Decide which factors to trust and how to weight them. Success is measured by replication rate, alpha kept after publication, and Sharpe ratio, drawdown and costs of the resulting portfolios.
@@ -32,9 +40,9 @@ jupyter nbconvert --to notebook --execute --inplace notebooks/01_main.ipynb
 
 | Folder or file | Content |
 |---|---|
-| `replication.py` | all the code, in one file. Numbered sections: 1 settings, 2 downloading, 3 loading, 4 classical tests, 5 Bayesian model, 6 out-of-sample tests, 7 investment test, 8 robustness, 9 figures and tables, 10 results summary, 11 running everything |
+| `replication.py` | all the code, in one file. Numbered sections: 1 settings, 2 downloading, 3 loading, 4 classical tests, 5 Bayesian model, 6 out-of-sample tests, 7 investment test, 8 robustness, 9 figures and tables, 10 results summary, 11 running everything, 12 terminal summary and dashboard |
 | `notebooks/01_main.ipynb` | the full analysis with explanations |
-| `results/` | everything the code produces: `figures/` and `tables/` (numbered; `tab14_backtest_log` is a diagnostic log of each yearly decision) and `RESULTS_SUMMARY.md` with every key number |
+| `results/` | everything the code produces: `figures/` and `tables/` (numbered; `tab14_backtest_log` is a diagnostic log of each yearly decision), `RESULTS_SUMMARY.md` with every key number, and `dashboard.html`, a one-page summary to open in a browser |
 | `docs/LEARNING_GUIDE.md` | the project in plain language |
 | `docs/DEFENSE_QA.md` | likely questions with answers |
 | `docs/paper_notes.md` | the paper's method and our simplifications |
